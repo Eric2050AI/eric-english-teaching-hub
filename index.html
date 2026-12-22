@@ -4831,7 +4831,21 @@
   }
 
   // ---- 课酬计算 ----
+  function allStudentsOnLeave(c){
+    return !!(c && c.studentIds && c.studentIds.length &&
+      c.studentIds.every(function(id){ return attOf(c,id) === "请假"; }));
+  }
+  function finishLesson(c, now){
+    var leave = allStudentsOnLeave(c);
+    c.status = leave ? "leave" : "completed";
+    c.completedAt = leave ? null : now;
+    c.completedBy = leave ? null : "老师";
+    c.settlementStatus = c.settlementStatus || "unpaid";
+    c.calculatedPay = Math.round(calcPay(c)*100)/100;
+    c.updatedAt = now;
+  }
   function calcPay(c){
+    if(allStudentsOnLeave(c)) return 0;
     var hours = (c.durationMinutes||0)/60;
     if(c.payType === "hourly")      return (Number(c.hourlyRate)||0) * hours;
     if(c.payType === "fixed")       return Number(c.fixedPay)||0;
@@ -5219,7 +5233,7 @@
           "<div class='tt'>"+esc(c.title)+"</div>" +
           "<div class='mt'>" +
             esc(c.locationNameSnapshot||"-") + (c.courseType ? " ｜ "+esc(c.courseType) : "") + "　" +
-            durText(c.durationMinutes) + " · 预计 " + money(pay) +
+            durText(c.durationMinutes) + (allStudentsOnLeave(c) ? " · 全班请假，不计课酬" : " · 预计 " + money(pay)) +
             (c.makeupForCourseTitleSnapshot ? "<br><span style='color:#7650B5;'>补：" + esc(c.makeupForCourseTitleSnapshot) + "（" + esc(c.makeupForCourseDateSnapshot||"") + "）</span>" : "") +
             (c.notes ? "<br>备注："+esc(c.notes) : "") +
           "</div>" +
@@ -5701,12 +5715,12 @@
     if(endTime){ n.endTime = endTime; }
     n.durationMinutes = Math.max(0, t2m(n.endTime) - t2m(n.startTime));
     n.durationHours = Math.round(n.durationMinutes/60*100)/100;
-    n.calculatedPay = Math.round(calcPay(n)*100)/100;
     n.status = "scheduled";
     n.settlementStatus = "unpaid";
     n.completedAt = null; n.completedBy = null; n.paidAt = null;
     n.makeupForCourseId = null; n.makeupForCourseTitleSnapshot = null; n.makeupForCourseDateSnapshot = null;
     n.attendance = {};   // 复制出来的新课不继承签到记录
+    n.calculatedPay = Math.round(calcPay(n)*100)/100;
     n.hasConflict = false; n.conflictCourseIds = [];
     n.createdAt = n.updatedAt = new Date().toISOString();
     return n;
@@ -5734,20 +5748,17 @@
     }
 
     if(act === "done"){
-      openDlg("标记课程完成",
+      var leave = allStudentsOnLeave(c);
+      openDlg(leave ? "全班请假" : "标记课程完成",
         "<div style='font-size:14px;line-height:2.1;'>" +
         "课程名称：<b>"+esc(c.title)+"</b><br>" +
         "日期："+esc(cnDate(c.date))+"<br>" +
         "时间："+esc(c.startTime)+" - "+esc(c.endTime)+"<br>" +
         "课时："+durText(c.durationMinutes)+"（"+c.durationHours+" 小时）<br>" +
         "预计课酬：<b style='color:#16A37A;'>"+money(calcPay(c))+"</b>" +
-        "</div><div class='hint' style='margin-top:12px;'>确认后该课程将计入已完成课时与已确认收入。</div>",
-        "确认完成", function(){
-          c.status = "completed";
-          c.completedAt = new Date().toISOString();
-          c.completedBy = "老师";
-          c.settlementStatus = c.settlementStatus || "unpaid";
-          c.updatedAt = new Date().toISOString();
+        "</div><div class='hint' style='margin-top:12px;'>" + (leave ? "只保留学生请假记录，不计课时和课酬。" : "确认后该课程将计入已完成课时与已确认收入。") + "</div>",
+        leave ? "确认请假" : "确认完成", function(){
+          finishLesson(c, new Date().toISOString());
           saveCourses(courses); closeDlg(); renderCalendar();
         });
       return;
@@ -5949,12 +5960,12 @@
       var cand = list.filter(function(c){ return c.status === "scheduled" || c.status === "makeup"; });
       if(cand.length === 0){ alert("当天没有可完成的课程。"); return; }
       openDlg("批量完成当天课程",
-        "<div class='hint' style='margin-bottom:10px;'>只有「已排课」和「补课」状态的课程可以批量完成。</div>" +
+        "<div class='hint' style='margin-bottom:10px;'>全班请假的课程只记录请假，不计课时和课酬。</div>" +
         "<div class='pick-list'>" + cand.map(function(c){
           return "<label><input type='checkbox' class='bdCb' value='"+c.id+"' checked>" +
             "<span style='flex:1;'><b>"+esc(c.title)+"</b><br><span style='color:#98A2B3;font-size:12px;'>" +
             esc(c.startTime)+"-"+esc(c.endTime)+" ｜ "+esc(courseStudentNames(c))+"</span></span>" +
-            "<span style='color:#16A37A;font-weight:700;'>"+money(calcPay(c))+"</span></label>";
+            "<span style='color:#16A37A;font-weight:700;'>"+(allStudentsOnLeave(c) ? "全班请假 · 不计酬" : money(calcPay(c)))+"</span></label>";
         }).join("") + "</div>" +
         "<div class='calc-box' style='margin-top:12px;'>共 <b>"+cand.length+"</b> 节课程，预计总课酬 " +
         "<span class='big'>"+money(cand.reduce(function(s,c){ return s+calcPay(c); },0))+"</span></div>",
@@ -5962,15 +5973,15 @@
           var ids = Array.prototype.slice.call(document.querySelectorAll(".bdCb"))
             .filter(function(cb){ return cb.checked; }).map(function(cb){ return cb.value; });
           if(ids.length === 0){ alert("请至少勾选一节课程"); return; }
-          var now = new Date().toISOString();
+          var now = new Date().toISOString(), leaveCount = 0;
           courses.forEach(function(c){
             if(ids.indexOf(c.id) !== -1){
-              c.status = "completed"; c.completedAt = now; c.completedBy = "老师";
-              c.settlementStatus = c.settlementStatus || "unpaid"; c.updatedAt = now;
+              finishLesson(c, now);
+              if(c.status === "leave") leaveCount++;
             }
           });
           saveCourses(courses); closeDlg(); renderCalendar();
-          alert("已完成 " + ids.length + " 节课程。");
+          alert("已完成 " + (ids.length-leaveCount) + " 节课程。" + (leaveCount ? "另有 " + leaveCount + " 节全班请假，不计课酬。" : ""));
         });
       return;
     }
@@ -6529,10 +6540,11 @@
   }
   function payrollRound(n){ return Math.round((Number(n)||0)*100)/100; }
   function payrollPay(c){
+    if(allStudentsOnLeave(c)) return 0;
     if(c && c.actualPay !== null && c.actualPay !== undefined && c.actualPay !== "") return payrollRound(c.actualPay);
     return payrollRound(calcPay(c));
   }
-  function payrollNoPay(c){ return !!(c && (c.settlementStatus === "excluded" || c.noPay === true || c.payExcluded === true)); }
+  function payrollNoPay(c){ return allStudentsOnLeave(c) || !!(c && (c.settlementStatus === "excluded" || c.noPay === true || c.payExcluded === true)); }
   function payrollFormatOf(c){
     var count = (c.studentIds || []).length;
     var name = String(c.studentOrClass || c.title || "");
@@ -7607,6 +7619,7 @@
       var cur = c1.attendance[sid] || "";
       var next = ATT_STATES[(ATT_STATES.indexOf(cur) + 1) % ATT_STATES.length];
       if(next) c1.attendance[sid] = next; else delete c1.attendance[sid];
+      c1.calculatedPay = Math.round(calcPay(c1)*100)/100;
       c1.updatedAt = new Date().toISOString();
       saveCourses(courses);
       renderDayList();
